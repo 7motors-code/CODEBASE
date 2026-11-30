@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '@/db';
 import { log } from '@/lib/auth';
-import { getSetting, rentFor, vehicleClash, withBookingLock } from '@/lib/calc';
+import { bookingInvestorAmount, getSetting, rentFor, vehicleClash, withBookingLock } from '@/lib/calc';
 import { buildContact, whatsappWithText } from '@/lib/contact';
 import { parsePk, str, int } from '@/lib/format';
 import { newBookingId, newCustomerId } from '@/lib/ids';
@@ -83,6 +83,7 @@ export async function submitLandingBooking(fd: FormData): Promise<InquiryResult>
 
   const bookingId = newBookingId();
   const rent = rentFor(car, durationType, start, end).rent;
+  const investorAmount = bookingInvestorAmount(car, durationType, start, end);
 
   // Advisory lock to eliminate double-booking race conditions
   const clash = await withBookingLock(async (tx) => {
@@ -111,6 +112,7 @@ export async function submitLandingBooking(fd: FormData): Promise<InquiryResult>
       endAt: end,
       rentAmount: rent,
       totalAmount: rent,
+      investorAmount,
       status: 'PENDING',
       source: 'PORTAL',
       bookingType,

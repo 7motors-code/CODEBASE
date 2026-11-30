@@ -7,7 +7,7 @@ import { requirePerm, log } from '@/lib/auth';
 import { saveDataUrl, saveUpload } from '@/lib/files';
 import { int, likePattern, money, parsePk, str } from '@/lib/format';
 import { newBookingId, newCustomerId, newGroupId, newPaymentId } from '@/lib/ids';
-import { driverClash, rentFor, vehicleClash, bookingBalances, withBookingLock } from '@/lib/calc';
+import { bookingInvestorAmount, driverClash, rentFor, vehicleClash, bookingBalances, withBookingLock } from '@/lib/calc';
 import { oneOf, safeBack } from '@/lib/security';
 
 function fail(path: string, msg: string): never {
@@ -133,7 +133,7 @@ export async function createBooking(fd: FormData) {
       id, groupId, customerId, vehicleId: c.id, driverId: i === 0 ? driverId : null, locationId: int(fd.get('locationId')) || null,
       bookingType: str(fd.get('bookingType')), durationType, shift: durationType === '12H' ? str(fd.get('shift')) : null,
       startAt: start, endAt: end, fuelOut: str(fd.get('fuelOut')), meterOut: cars.length === 1 ? int(fd.get('meterOut'), c.meterReading) : c.meterReading,
-      rentAmount: rents[i], driverAmount: i === 0 ? driverAmount : 0, totalAmount: share, advanceAmount: i === 0 ? advance : 0, status,
+      rentAmount: rents[i], driverAmount: i === 0 ? driverAmount : 0, totalAmount: share, investorAmount: bookingInvestorAmount(c, durationType, start, end), advanceAmount: i === 0 ? advance : 0, status,
       guarantorName: str(fd.get('guarantorName')), guarantorPhone: str(fd.get('guarantorPhone')), guarantorCnic: str(fd.get('guarantorCnic')),
       guarantorCnicId, guarantorAddress: str(fd.get('guarantorAddress')), signatureId, thumbId, overrideReason, notes: str(fd.get('notes')), createdById: user.id,
     });
@@ -184,7 +184,7 @@ export async function updateBooking(fd: FormData) {
   await tx.update(schema.bookings).set({
     customerId, vehicleId, driverId, locationId: int(fd.get('locationId')) || null, bookingType: str(fd.get('bookingType')), durationType,
     shift: durationType === '12H' ? str(fd.get('shift')) : null, startAt: start, endAt: end, fuelOut: str(fd.get('fuelOut')), meterOut: int(fd.get('meterOut')) || null,
-    rentAmount: rent, driverAmount, totalAmount: total, overrideReason: overrideReason ?? b.overrideReason, notes: str(fd.get('notes')),
+    rentAmount: rent, driverAmount, totalAmount: total, investorAmount: bookingInvestorAmount(car, durationType, start, end), overrideReason: overrideReason ?? b.overrideReason, notes: str(fd.get('notes')),
     guarantorName: str(fd.get('guarantorName')), guarantorPhone: str(fd.get('guarantorPhone')), guarantorCnic: str(fd.get('guarantorCnic')),
     guarantorAddress: str(fd.get('guarantorAddress')), ...(guarantorCnicId ? { guarantorCnicId } : {}),
   }).where(eq(schema.bookings.id, id));

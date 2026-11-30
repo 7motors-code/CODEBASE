@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { and, count, eq } from 'drizzle-orm';
 import { db, schema } from '@/db';
 import { log } from '@/lib/auth';
-import { rentFor, vehicleClash, withBookingLock } from '@/lib/calc';
+import { bookingInvestorAmount, rentFor, vehicleClash, withBookingLock } from '@/lib/calc';
 import { parsePk, str, int } from '@/lib/format';
 import { newBookingId, newCustomerId } from '@/lib/ids';
 import { sign, PORTAL_COOKIE, cookieOpts } from '@/lib/session';
@@ -80,9 +80,10 @@ export async function requestBooking(_prev: PortalFormState, fd: FormData): Prom
     const created = !cust;
     if (created) [cust] = await tx.insert(schema.customers).values({ id: newCustomerId(), name, phone, cnic, address: clip(fd.get('address'), 300) }).returning();
     const rent = rentFor(car, durationType, start, end).rent;
+    const investorAmount = bookingInvestorAmount(car, durationType, start, end);
     const note = clip(fd.get('notes'), 1000);
     await tx.insert(schema.bookings).values({
-      id, customerId: cust.id, vehicleId, durationType, startAt: start, endAt: end, rentAmount: rent, totalAmount: rent, status: 'PENDING', source: 'PORTAL', bookingType: 'Self-drive',
+      id, customerId: cust.id, vehicleId, durationType, startAt: start, endAt: end, rentAmount: rent, totalAmount: rent, investorAmount, status: 'PENDING', source: 'PORTAL', bookingType: 'Self-drive',
       // Phone and CNIC were typed online and are not verified yet.
       notes: [created ? 'New customer from the online form: check the original CNIC at pickup.' : null, note].filter(Boolean).join('\n') || null,
     });

@@ -1,9 +1,10 @@
 import 'dotenv/config';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inArray } from 'drizzle-orm';
+import { inArray, eq } from 'drizzle-orm';
 import { db, schema, closePool } from '../../src/db';
 import {
+  bookingInvestorAmount,
   fleetStatus,
   withBookingLock,
   vehicleClash,
@@ -14,6 +15,7 @@ import {
   bookingBalances,
   getSetting
 } from '../../src/lib/calc';
+import { computeCarPricing } from '../../src/lib/pricing';
 import { isRateLimited, hitRateLimit, clearRateLimit } from '../../src/lib/security';
 import { pkMonth } from '../../src/lib/format';
 import { closeRedis } from '../../src/lib/redis';
@@ -90,6 +92,86 @@ test('Integration DB: investorSummary verifies PRD formula: revenue * share% - m
     assert.equal(summary.payable, summary.share - summary.maintenance);
     // Office revenue = revenue - payable
     assert.equal(summary.office, summary.revenue - summary.payable);
+  }
+});
+
+test('Integration DB: investorSummary uses per-car investor rate & commission when configured', async () => {
+  const unique = Date.now();
+  const [inv] = await db.insert(schema.investors).values({
+    name: `Test Inv ${unique}`,
+    sharePercent: '20',
+  }).returning();
+  let vehicleId: number | null = null;
+  let customerId: string | null = null;
+  let bookingId: string | null = null;
+
+  try {
+    const pricing = computeCarPricing({
+      hasInvestor: true,
+      useSplit: true,
+      commissionMode: 'PKR',
+      investorRateDay: 4000,
+      investorRate12h: 2500,
+      commissionDay: 1000,
+      commission12h: 500,
+      commissionPercent: 0,
+      directRateDay: 0,
+      directRate12h: 0,
+    });
+    const [car] = await db.insert(schema.vehicles).values({
+      model: `Test Split Car ${unique}`,
+      regNo: `TST-${String(unique).slice(-6)}`,
+      category: 'Sedan',
+      rateDay: pricing.rateDay,
+      rate12h: pricing.rate12h,
+      investorRateDay: pricing.investorRateDay,
+      investorRate12h: pricing.investorRate12h,
+      commissionMode: pricing.commissionMode,
+      commissionDay: pricing.commissionDay,
+      commission12h: pricing.commission12h,
+      commissionPercent: null,
+      investorId: inv.id,
+      active: false,
+    }).returning();
+    vehicleId = car.id;
+
+    customerId = `CTEST${unique}`;
+    await db.insert(schema.customers).values({ id: customerId, name: 'Test Cust', phone: '03000000099' });
+
+    const currentMonth = pkMonth();
+    const startAt = new Date(`${currentMonth}-10T10:00:00+05:00`);
+    const endAt = new Date(`${currentMonth}-12T10:00:00+05:00`); // 2 days
+    const investorAmount = bookingInvestorAmount(car, 'DAY', startAt, endAt);
+    assert.equal(investorAmount, 8000);
+
+    bookingId = `BK-TEST-${unique}`;
+    await db.insert(schema.bookings).values({
+      id: bookingId,
+      customerId,
+      vehicleId: car.id,
+      durationType: 'DAY',
+      startAt,
+      endAt,
+      rentAmount: 10000,
+      totalAmount: 10000,
+      investorAmount,
+      status: 'CONFIRMED',
+    });
+
+    const summary = await investorSummary(inv.id, currentMonth);
+    assert.ok(summary);
+    assert.equal(summary.rateMode, 'PER_CAR');
+    assert.equal(summary.revenue, 10000);
+    assert.equal(summary.share, 8000); // 2 days * 4000 investor rate (NOT 20% = 2000)
+    assert.equal(summary.payable, 8000);
+    assert.equal(summary.office, 2000); // 2 days * 1000 commission
+    assert.equal(summary.perCar[0]?.usesPerCarRate, true);
+    assert.equal(summary.perCar[0]?.officeShare, 2000);
+  } finally {
+    if (bookingId) await db.delete(schema.bookings).where(eq(schema.bookings.id, bookingId));
+    if (customerId) await db.delete(schema.customers).where(eq(schema.customers.id, customerId));
+    if (vehicleId) await db.delete(schema.vehicles).where(eq(schema.vehicles.id, vehicleId));
+    await db.delete(schema.investors).where(eq(schema.investors.id, inv.id));
   }
 });
 

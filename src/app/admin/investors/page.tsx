@@ -5,6 +5,7 @@ import { db, schema } from '@/db';
 import { requirePerm, can } from '@/lib/auth';
 import { getSetting, investorSummary, V_STATUS_LABEL } from '@/lib/calc';
 import { addMonths, fmtDateTime, monthLabel, pkMonth, pkr } from '@/lib/format';
+import { hasCarSplit } from '@/lib/pricing';
 import { Avatar, Badge, Card, Field, Kpi, Modal, PageHeader, TableWrap, Empty } from '@/components/ui';
 import { ConfirmForm, PrintButton, Submit } from '@/components/client';
 import { saveInvestor, markPaid, deleteInvestor } from './actions';
@@ -83,21 +84,38 @@ export default async function InvestorsPage({ searchParams: sp }: { searchParams
           <div className="print-area">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <Kpi label="Booking revenue" value={pkr(s.revenue)} hint="Full booking total — paid or not" icon={<DollarSign size={16} />} tone="blue" />
-              <Kpi label="Investor share" value={pkr(s.share)} hint={`${s.pct}% of revenue`} icon={<Percent size={16} />} tone="purple" />
+              <Kpi label="Investor share" value={pkr(s.share)} hint={s.rateMode === 'PER_CAR' ? 'Based on per-car investor rates' : s.rateMode === 'MIXED' ? `Per-car rates + ${s.pct}% fallback` : `${s.pct}% of revenue`} icon={<Percent size={16} />} tone="purple" />
               <Kpi label="Maintenance" value={pkr(-s.maintenance)} hint="Deducted from investor share" icon={<Wrench size={16} />} tone="red" />
               <Kpi label="Investor payable" value={pkr(s.payable)} hint={s.payout ? `Paid ${fmtDateTime(s.payout.paidAt)}` : 'Due at month end'} icon={<Wallet size={16} />} tone="green" />
               <Kpi label="Your revenue" value={pkr(s.office)} hint="Office keeps after payout" icon={<TrendingUp size={16} />} tone="yellow" />
             </div>
-            <p className="mt-4 flex flex-wrap items-center justify-center gap-2 rounded-xl bg-panel2 p-3 text-sm"><Calculator size={16} className="text-navy" /> How it&apos;s calculated: <b>{pkr(s.revenue)}</b> × <b className="text-info">{s.pct}%</b> − <b className="text-bad">{pkr(s.maintenance)}</b> = <b className="text-ok">{pkr(s.payable)}</b></p>
+            <p className="mt-4 flex flex-wrap items-center justify-center gap-2 rounded-xl bg-panel2 p-3 text-sm">
+              <Calculator size={16} className="text-navy" />
+              {s.rateMode === 'PERCENT' ? (
+                <>How it&apos;s calculated: <b>{pkr(s.revenue)}</b> × <b className="text-info">{s.pct}%</b> − <b className="text-bad">{pkr(s.maintenance)}</b> = <b className="text-ok">{pkr(s.payable)}</b></>
+              ) : (
+                <>How it&apos;s calculated: Investor share <b className="text-info">{pkr(s.share)}</b> − Maintenance <b className="text-bad">{pkr(s.maintenance)}</b> = Payable <b className="text-ok">{pkr(s.payable)}</b> <span className="text-muted">(Your revenue: {pkr(s.office)})</span></>
+              )}
+            </p>
             <h3 className="mb-2 mt-6 font-medium">Profit by car</h3>
             <div className="space-y-2">
               {s.perCar.length === 0 && <p className="text-sm text-muted">No cars assigned to this investor.</p>}
               {s.perCar.map((x) => (
                 <div key={x.car.id} className="rounded-xl border border-line bg-panel2 p-4">
-                  <div className="flex items-center gap-2"><p className="font-medium">{x.car.model} ({x.car.regNo})</p><Badge status={x.status} label={V_STATUS_LABEL[x.status]} /><span className="text-xs text-muted">{x.bookings} booking(s)</span></div>
-                  <div className="mt-2 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-medium">{x.car.model} ({x.car.regNo})</p>
+                    <Badge status={x.status} label={V_STATUS_LABEL[x.status]} />
+                    <span className="text-xs text-muted">{x.bookings} booking(s)</span>
+                    {hasCarSplit(x.car) && (
+                      <span className="ms-auto font-mono text-xs text-ink2">
+                        Investor {pkr(x.car.investorRateDay)}/d + Comm. {pkr(x.car.commissionDay)}/d = {pkr(x.car.rateDay)}/d
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-2 text-sm sm:grid-cols-5">
                     <p><span className="block text-[11px] text-muted">Revenue</span>{pkr(x.revenue)}</p>
-                    <p><span className="block text-[11px] text-muted">Share ({s.pct}%)</span><span className="text-info">{pkr(x.share)}</span></p>
+                    <p><span className="block text-[11px] text-muted">{x.usesPerCarRate ? 'Investor share (car rate)' : `Share (${s.pct}%)`}</span><span className="text-info">{pkr(x.share)}</span></p>
+                    <p><span className="block text-[11px] text-muted">Your commission</span><span className="text-navy">{pkr(x.officeShare)}</span></p>
                     <p><span className="block text-[11px] text-muted">Maintenance</span><span className="text-bad">{pkr(-x.maintenance)}</span></p>
                     <p><span className="block text-[11px] text-muted">Payable</span><span className="font-medium text-ok">{pkr(x.payable)}</span></p>
                   </div>

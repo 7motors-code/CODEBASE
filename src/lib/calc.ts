@@ -3,6 +3,7 @@ import { and, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
 import { db, schema } from '@/db';
 import type { Booking, Vehicle } from '@/db/schema';
 import { dayRange, monthRange, pkDay, pkParts } from './format';
+import { computeBookingInvestorShare, hasCarSplit, rentForRates } from './pricing';
 import { cacheGet, cacheSet } from './redis';
 
 export type VStatus = 'AVAILABLE' | 'RESERVED' | 'BOOKED' | 'RETURN' | 'MAINTENANCE';
@@ -14,11 +15,18 @@ const H = 3600 * 1000;
 
 /** Rent for a period: whole days (24h) or 12-hour shifts, rounded up */
 export function rentFor(v: Pick<Vehicle, 'rateDay' | 'rate12h'>, durationType: string, start: Date, end: Date) {
-  const hours = Math.max(0, (end.getTime() - start.getTime()) / H);
-  if (hours <= 0) return { units: 0, rent: 0 };
-  if (durationType === '12H') { const units = Math.ceil(hours / 12 - 1e-9); return { units, rent: units * v.rate12h }; }
-  const units = Math.ceil(hours / 24 - 1e-9);
-  return { units, rent: units * v.rateDay };
+  return rentForRates(v, durationType, start, end);
+}
+
+/** Investor payout amount for a booking period when the vehicle uses per-car split pricing (else null). */
+export function bookingInvestorAmount(
+  v: Pick<Vehicle, 'investorId' | 'investorRateDay' | 'investorRate12h'>,
+  durationType: string,
+  start: Date,
+  end: Date,
+): number | null {
+  if (!hasCarSplit(v)) return null;
+  return rentForRates({ rateDay: v.investorRateDay!, rate12h: v.investorRate12h! }, durationType, start, end).rent;
 }
 
 /** Late-return fine: time past end (after grace) charged in 12h or 24h units */
@@ -170,7 +178,7 @@ export async function customerTotals(customerId: string) {
   return { paid: paid?.s ?? 0, pending, bookings: bs.length };
 }
 
-/** Investor month summary, exactly as in the demo: payable = revenue × share% − maintenance */
+/** Investor month summary: uses per-car investor rates when configured, else revenue × share% − maintenance */
 export async function investorSummary(investorId: number, month: string) {
   const [inv] = await db.select().from(schema.investors).where(eq(schema.investors.id, investorId));
   if (!inv) return null;
@@ -188,15 +196,35 @@ export async function investorSummary(investorId: number, month: string) {
     const cb = bs.filter((b) => b.vehicleId === c.id);
     const revenue = cb.reduce((s, b) => s + b.totalAmount, 0);
     const maint = ms.filter((m) => m.vehicleId === c.id).reduce((s, m) => s + m.cost, 0);
-    const share = Math.round((revenue * pct) / 100);
-    return { car: c, status: fleet.find((f) => f.id === c.id)?.vstatus ?? 'AVAILABLE', bookings: cb.length, revenue, share, maintenance: maint, payable: share - maint };
+    let share = 0;
+    let bookingUsedPerCar = false;
+    for (const b of cb) {
+      const res = computeBookingInvestorShare({ vehicle: c, booking: b, investorSharePercent: pct });
+      share += res.share;
+      if (res.usesPerCarRate) bookingUsedPerCar = true;
+    }
+    const usesPerCarRate = hasCarSplit(c) || bookingUsedPerCar;
+    return {
+      car: c,
+      status: fleet.find((f) => f.id === c.id)?.vstatus ?? 'AVAILABLE',
+      bookings: cb.length,
+      revenue,
+      share,
+      officeShare: revenue - share,
+      maintenance: maint,
+      payable: share - maint,
+      usesPerCarRate,
+    };
   });
   const revenue = perCar.reduce((s, x) => s + x.revenue, 0);
   const share = perCar.reduce((s, x) => s + x.share, 0);
   const maintenance = perCar.reduce((s, x) => s + x.maintenance, 0);
   const payable = share - maintenance;
+  const perCarCount = perCar.filter((x) => x.usesPerCarRate).length;
+  const rateMode: 'PER_CAR' | 'PERCENT' | 'MIXED' =
+    perCarCount === 0 ? 'PERCENT' : perCarCount === perCar.length ? 'PER_CAR' : 'MIXED';
   const [payout] = await db.select().from(schema.investorPayouts).where(and(eq(schema.investorPayouts.investorId, investorId), eq(schema.investorPayouts.month, month)));
-  return { investor: inv, pct, perCar, revenue, share, maintenance, payable, office: revenue - payable, payout: payout ?? null };
+  return { investor: inv, pct, perCar, revenue, share, maintenance, payable, office: revenue - payable, rateMode, payout: payout ?? null };
 }
 
 /** Driver ledger: earned, paid, pending */

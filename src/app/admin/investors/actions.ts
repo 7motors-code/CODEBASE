@@ -21,15 +21,25 @@ export async function saveInvestor(fd: FormData) {
   if (id) await db.update(schema.investors).set(data).where(eq(schema.investors.id, id));
   else iid = (await db.insert(schema.investors).values(data).returning())[0].id;
   const cars = fd.getAll('vehicleIds').map((v) => int(v)).filter(Boolean);
-  // unassign cars removed from this investor, assign the selected ones
+  const clearInvestorSplit = {
+    investorId: null,
+    investorRateDay: null,
+    investorRate12h: null,
+    commissionMode: 'PKR',
+    commissionDay: 0,
+    commission12h: 0,
+    commissionPercent: null,
+  };
+  // unassign active cars removed from this investor (keep deactivated cars for historical statements), assign the selected ones
   if (cars.length) {
-    await db.update(schema.vehicles).set({ investorId: null }).where(and(eq(schema.vehicles.investorId, iid), notInArray(schema.vehicles.id, cars)));
+    await db.update(schema.vehicles).set(clearInvestorSplit).where(and(eq(schema.vehicles.investorId, iid), eq(schema.vehicles.active, true), notInArray(schema.vehicles.id, cars)));
     await db.update(schema.vehicles).set({ investorId: iid }).where(inArray(schema.vehicles.id, cars));
   } else {
-    await db.update(schema.vehicles).set({ investorId: null }).where(eq(schema.vehicles.investorId, iid));
+    await db.update(schema.vehicles).set(clearInvestorSplit).where(and(eq(schema.vehicles.investorId, iid), eq(schema.vehicles.active, true)));
   }
   await log(id ? 'update' : 'create', 'investor', iid, name);
   revalidatePath('/admin', 'layout');
+  revalidatePath('/admin/cars');
   redirect('/admin/investors');
 }
 
@@ -58,9 +68,18 @@ export async function markPaid(fd: FormData) {
 export async function deleteInvestor(fd: FormData) {
   await requirePerm('investors', 'delete');
   const id = int(fd.get('id'));
-  await db.update(schema.vehicles).set({ investorId: null }).where(eq(schema.vehicles.investorId, id));
+  await db.update(schema.vehicles).set({
+    investorId: null,
+    investorRateDay: null,
+    investorRate12h: null,
+    commissionMode: 'PKR',
+    commissionDay: 0,
+    commission12h: 0,
+    commissionPercent: null,
+  }).where(eq(schema.vehicles.investorId, id));
   await db.delete(schema.investors).where(eq(schema.investors.id, id));
   await log('delete', 'investor', id);
   revalidatePath('/admin', 'layout');
+  revalidatePath('/admin/cars');
   redirect('/admin/investors');
 }

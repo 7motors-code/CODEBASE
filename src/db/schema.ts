@@ -130,6 +130,12 @@ export const vehicles = pgTable('vehicles', {
   category: text('category').notNull(),
   rateDay: integer('rate_day').notNull(),
   rate12h: integer('rate_12h').notNull(),
+  investorRateDay: integer('investor_rate_day'),
+  investorRate12h: integer('investor_rate_12h'),
+  commissionMode: text('commission_mode').notNull().default('PKR'), // PKR | PERCENT
+  commissionDay: integer('commission_day').notNull().default(0),
+  commission12h: integer('commission_12h').notNull().default(0),
+  commissionPercent: numeric('commission_percent', { precision: 5, scale: 2 }),
   meterReading: integer('meter_reading').notNull().default(0),
   photoId: text('photo_id'),
   cardPhotoId: text('card_photo_id'),
@@ -156,6 +162,7 @@ export const bookings = pgTable('bookings', {
   rentAmount: integer('rent_amount').notNull().default(0),
   driverAmount: integer('driver_amount').notNull().default(0),
   totalAmount: integer('total_amount').notNull().default(0),
+  investorAmount: integer('investor_amount'),
   advanceAmount: integer('advance_amount').notNull().default(0),
   status: text('status').notNull().default('CONFIRMED'), // PENDING | CONFIRMED | IN_PROGRESS | COMPLETED | CANCELLED
   source: text('source').notNull().default('ADMIN'), // ADMIN | PORTAL

@@ -6,8 +6,10 @@ import { requirePerm, can } from '@/lib/auth';
 import { T } from '@/lib/prefs';
 import { fleetStatus, V_STATUS_LABEL } from '@/lib/calc';
 import { fmtDate, pkr } from '@/lib/format';
-import { Badge, Card, Field, Kpi, Modal, PageHeader, Pagination, TableWrap, Thumb, Empty, href, paginate, Plate } from '@/components/ui';
-import { ConfirmForm, ImageInput, Submit } from '@/components/client';
+import { effectiveCommissionPercent, hasCarSplit } from '@/lib/pricing';
+import { Badge, Card, Kpi, Modal, PageHeader, Pagination, TableWrap, Thumb, Empty, href, paginate, Plate } from '@/components/ui';
+import { ConfirmForm } from '@/components/client';
+import { CarForm } from './CarForm';
 import { saveCar, deleteCar, restoreCar } from './actions';
 
 type SP = { q?: string; status?: string; category?: string; new?: string; edit?: string; view?: string; err?: string; page?: string; show?: string; minRate?: string; maxRate?: string; color?: string };
@@ -20,6 +22,7 @@ export default async function CarsPage({ searchParams: sp }: { searchParams: SP 
   const inactive = sp.show === 'inactive' ? await db.select().from(schema.vehicles).where(eq(schema.vehicles.active, false)) : [];
   const categories = await db.select().from(schema.lookups).where(eq(schema.lookups.kind, 'CAR_CATEGORY')).orderBy(schema.lookups.name);
   const investors = await db.select().from(schema.investors).orderBy(schema.investors.name);
+  const investorMap = new Map(investors.map((i) => [i.id, i]));
   const q = (sp.q ?? '').toLowerCase();
   const rows = fleet.filter((v) =>
     (!q || `${v.model} ${v.regNo} ${v.chassisNo ?? ''}`.toLowerCase().includes(q)) &&
@@ -55,14 +58,45 @@ export default async function CarsPage({ searchParams: sp }: { searchParams: SP 
         </form>
         <TableWrap>
           <table className="tbl">
-            <thead><tr><th>Vehicle</th><th>Category</th><th>Registration</th><th>Color</th><th className="!text-end">Day rate</th><th className="!text-end">12-hour rate</th><th>{t('status')}</th><th className="text-end">{t('actions')}</th></tr></thead>
+            <thead><tr><th>Vehicle</th><th>Category</th><th>Registration</th><th>Color</th><th>Owner &amp; commission</th><th className="!text-end">Day rate</th><th className="!text-end">12-hour rate</th><th>{t('status')}</th><th className="text-end">{t('actions')}</th></tr></thead>
             <tbody>
-              {pg.slice.length === 0 && <Empty cols={8} />}
-              {pg.slice.map((v) => (
+              {pg.slice.length === 0 && <Empty cols={9} />}
+              {pg.slice.map((v) => {
+                const inv = v.investorId ? investorMap.get(v.investorId) : undefined;
+                const split = hasCarSplit(v);
+                const pct = split ? effectiveCommissionPercent(v.investorRateDay ?? 0, v.commissionDay) : null;
+                return (
                 <tr key={v.id}>
                   <td><span className="flex items-center gap-3"><Thumb id={v.cardPhotoId ?? v.photoId} alt={v.model} /><span className="font-medium">{v.model}</span></span></td>
                   <td>{v.category}</td><td><Plate reg={v.regNo} /></td><td>{v.color ?? '—'}</td>
-                  <td className="text-end font-mono tabular-nums">{pkr(v.rateDay)}</td><td className="text-end font-mono tabular-nums">{pkr(v.rate12h)}</td>
+                  <td>
+                    {split ? (
+                      <div className="space-y-0.5 text-xs">
+                        <p className="font-medium text-ink">{inv?.name ?? 'Investor'}</p>
+                        <p className="font-mono text-ok">
+                          +{pkr(v.commissionDay)}/d comm.
+                          {v.commissionMode === 'PERCENT' && v.commissionPercent !== null
+                            ? ` (${Number(v.commissionPercent)}%)`
+                            : pct !== null ? ` (+${pct}%)` : ''}
+                        </p>
+                      </div>
+                    ) : inv ? (
+                      <div className="space-y-0.5 text-xs">
+                        <p className="font-medium text-ink">{inv.name}</p>
+                        <p className="text-muted">Investor {Number(inv.sharePercent)}% share</p>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-muted">Company owned</span>
+                    )}
+                  </td>
+                  <td className="text-end font-mono tabular-nums">
+                    <span>{pkr(v.rateDay)}</span>
+                    {split && <span className="block text-[11px] text-muted">{pkr(v.investorRateDay)} + {pkr(v.commissionDay)}</span>}
+                  </td>
+                  <td className="text-end font-mono tabular-nums">
+                    <span>{pkr(v.rate12h)}</span>
+                    {split && <span className="block text-[11px] text-muted">{pkr(v.investorRate12h)} + {pkr(v.commission12h)}</span>}
+                  </td>
                   <td><Badge status={v.overdue ? 'OVERDUE' : v.vstatus} label={v.overdue ? 'Overdue' : V_STATUS_LABEL[v.vstatus]} /></td>
                   <td><div className="flex justify-end gap-1">
                     <Link href={href('/admin/cars', base, { view: v.id })} className="btn-ghost btn-sm" aria-label={`View car ${v.regNo}`}><Eye size={14} aria-hidden /></Link>
@@ -70,7 +104,8 @@ export default async function CarsPage({ searchParams: sp }: { searchParams: SP 
                     {canDelete && <ConfirmForm action={deleteCar} hidden={{ id: v.id }} message={`Remove ${v.model} (${v.regNo})? Cars with booking history are deactivated, not erased.`} className="btn-ghost btn-sm text-bad" ariaLabel={`Delete car ${v.regNo}`}><Trash2 size={14} /></ConfirmForm>}
                   </div></td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </TableWrap>
@@ -84,34 +119,16 @@ export default async function CarsPage({ searchParams: sp }: { searchParams: SP 
 
       {(sp.new || editing) && (
         <Modal title={editing ? `Edit ${editing.model}` : 'Add vehicle'} closeHref={href('/admin/cars', base)} wide>
-          <form action={saveCar} className="space-y-5">
-            {editing && <input type="hidden" name="id" value={editing.id} />}
-            {sp.err && <p role="alert" className="rounded-xl bg-bad-soft px-4 py-2 text-sm text-bad">{sp.err}</p>}
-            <p className="text-sm font-medium text-navy">Vehicle details</p>
-            <div className="grid gap-4 md:grid-cols-2">
-              <Field label="Vehicle model" required><input name="model" required defaultValue={editing?.model} placeholder="e.g. Corolla 2023" className="input" /></Field>
-              <Field label="Chassis no (optional)"><input name="chassisNo" defaultValue={editing?.chassisNo ?? ''} className="input" /></Field>
-              <Field label="Registration number" required><input name="regNo" required defaultValue={editing?.regNo} placeholder="e.g. LEA-1234" className="input" /></Field>
-              <Field label="Colour"><input name="color" defaultValue={editing?.color ?? ''} placeholder="e.g. White" className="input" /></Field>
-              <Field label="Category" required><select name="category" defaultValue={editing?.category ?? 'Sedan'} className="input">{categories.map((c) => <option key={c.id}>{c.name}</option>)}</select></Field>
-              <Field label="Investor (owner)"><select name="investorId" defaultValue={editing?.investorId ?? ''} className="input"><option value="">Company owned</option>{investors.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</select></Field>
-            </div>
-            <p className="text-sm font-medium text-navy">Pricing &amp; meter</p>
-            <div className="grid gap-4 md:grid-cols-3">
-              <Field label="Day rate (PKR)" required><input name="rateDay" type="number" min={0} required defaultValue={editing?.rateDay} className="input" /></Field>
-              <Field label="12-hour rate (PKR)" required><input name="rate12h" type="number" min={0} required defaultValue={editing?.rate12h} className="input" /></Field>
-              <Field label="Meter reading (km)"><input name="meterReading" type="number" min={0} defaultValue={editing?.meterReading ?? 0} className="input" /></Field>
-            </div>
-            <p className="text-sm font-medium text-navy">Photos</p>
-            <div className="grid gap-4 md:grid-cols-2">
-              <ImageInput name="photo" label="Vehicle photo" required current={editing?.photoId} />
-              <ImageInput name="cardPhoto" label="Car card photo (shown to customers)" current={editing?.cardPhotoId} />
-            </div>
-            <div className="flex justify-end gap-2 border-t border-line pt-4">
-              <Link href={href('/admin/cars', base)} className="btn-ghost">{t('cancel')}</Link>
-              <Submit>{editing ? t('save') : t('add')}</Submit>
-            </div>
-          </form>
+          <CarForm
+            key={editing?.id ?? 'new'}
+            action={saveCar}
+            investors={investors.map((i) => ({ id: i.id, name: i.name, sharePercent: i.sharePercent }))}
+            categories={categories}
+            editing={editing ?? null}
+            err={sp.err}
+            closeHref={href('/admin/cars', base)}
+            labels={{ cancel: t('cancel'), save: t('save'), add: t('add') }}
+          />
         </Modal>
       )}
       {viewing && <CarDetail v={viewing} base={base} />}
@@ -126,6 +143,9 @@ async function CarDetail({ v, base }: { v: Awaited<ReturnType<typeof fleetStatus
   const dmg = await db.select().from(schema.damages).where(eq(schema.damages.vehicleId, v.id)).orderBy(desc(schema.damages.createdAt));
   const earned = bks.filter((x) => x.b.status !== 'CANCELLED').reduce((s, x) => s + x.b.totalAmount, 0);
   const inv = v.investorId ? (await db.select().from(schema.investors).where(eq(schema.investors.id, v.investorId)))[0] : null;
+  const split = hasCarSplit(v);
+  const dayPct = split ? effectiveCommissionPercent(v.investorRateDay ?? 0, v.commissionDay) : null;
+  const shiftPct = split ? effectiveCommissionPercent(v.investorRate12h ?? 0, v.commission12h) : null;
   void and; void gte; void inArray; void sql;
   return (
     <Modal title={`${v.model} · ${v.regNo}`} closeHref={href('/admin/cars', base)} wide>
@@ -133,11 +153,36 @@ async function CarDetail({ v, base }: { v: Awaited<ReturnType<typeof fleetStatus
         <div className="space-y-2"><Thumb id={v.photoId} alt={v.model} size={220} />{v.cardPhotoId && <Thumb id={v.cardPhotoId} alt="card" size={100} />}</div>
         <div className="grid grid-cols-2 gap-3 text-sm">
           {[['Status', <Badge key="s" status={v.vstatus} label={V_STATUS_LABEL[v.vstatus]} />], ['Category', v.category], ['Color', v.color ?? '—'], ['Chassis', v.chassisNo ?? '—'],
-            ['Per day', pkr(v.rateDay)], ['12 hours', pkr(v.rate12h)], ['Meter', `${v.meterReading.toLocaleString()} km`], ['Owner', inv ? `Investor: ${inv.name}` : 'Company'],
+            ['Customer day price', pkr(v.rateDay)], ['Customer 12h price', pkr(v.rate12h)], ['Meter', `${v.meterReading.toLocaleString()} km`], ['Owner', inv ? `Investor: ${inv.name}` : 'Company'],
             ['Bookings', bks.length], ['Revenue earned', pkr(earned)]].map(([k, val]) => (
             <div key={String(k)} className="rounded-xl bg-panel2 p-3"><p className="text-xs text-muted">{k}</p><p className="font-medium">{val}</p></div>))}
         </div>
       </div>
+      {split && (
+        <div className="mt-4 grid gap-3 rounded-2xl border border-line bg-panel2 p-4 text-sm sm:grid-cols-3">
+          <div>
+            <p className="text-xs text-muted">Investor gets ({inv?.name ?? 'Investor'})</p>
+            <p className="mt-0.5 font-mono font-medium text-ink">{pkr(v.investorRateDay)} / day</p>
+            <p className="font-mono text-xs text-ink2">{pkr(v.investorRate12h)} / 12h</p>
+          </div>
+          <div>
+            <p className="text-xs text-muted">
+              Your commission {v.commissionMode === 'PERCENT' && v.commissionPercent !== null ? `(${Number(v.commissionPercent)}%)` : ''}
+            </p>
+            <p className="mt-0.5 font-mono font-medium text-ok">
+              +{pkr(v.commissionDay)} / day {dayPct !== null && v.commissionMode !== 'PERCENT' ? <span className="text-xs text-muted">(+{dayPct}%)</span> : null}
+            </p>
+            <p className="font-mono text-xs text-ok">
+              +{pkr(v.commission12h)} / 12h {shiftPct !== null && v.commissionMode !== 'PERCENT' ? <span className="text-xs text-muted">(+{shiftPct}%)</span> : null}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-muted">Customer price (Landing page)</p>
+            <p className="mt-0.5 font-mono font-semibold text-navy">{pkr(v.rateDay)} / day</p>
+            <p className="font-mono text-xs text-navy">{pkr(v.rate12h)} / 12h</p>
+          </div>
+        </div>
+      )}
       <h3 className="mt-6 mb-2 font-medium">Booking history</h3>
       <table className="tbl"><thead><tr><th>ID</th><th>Customer</th><th>Dates</th><th>Status</th><th>Total</th></tr></thead><tbody>
         {bks.length === 0 && <Empty cols={5} />}
